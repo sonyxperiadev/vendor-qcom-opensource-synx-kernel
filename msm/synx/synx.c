@@ -8,6 +8,7 @@
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/module.h>
+#include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/random.h>
 #include <linux/remoteproc/qcom_rproc.h>
@@ -27,6 +28,19 @@ struct synx_hwfence_interops hwfence_shared_ops = { NULL };
 struct synx_hwfence_interops synx_shared_ops = { NULL };
 
 struct synx_device *synx_dev;
+
+/*
+ * Set once synx_probe() has fully initialized synx_dev. The synx device
+ * exists only when IPCLite has probed, so on a platform without IPCLite
+ * synx is never ready and its kernel API must refuse to be used.
+ */
+static bool synx_ready;
+
+static inline bool synx_is_ready(void)
+{
+	return smp_load_acquire(&synx_ready);
+}
+
 static atomic64_t synx_counter = ATOMIC64_INIT(1);
 
 DEFINE_RATELIMIT_STATE(synx_ratelimit_state, 1 * HZ, DEFAULT_RATELIMIT_BURST);
@@ -2805,6 +2819,11 @@ struct synx_session *synx_internal_initialize(
 		params->id >= SYNX_CLIENT_END)
 		return ERR_PTR(-SYNX_NOSUPPORT);
 
+	if (!synx_is_ready()) {
+		dprintk(SYNX_ERR, "synx device not initialized\n");
+		return ERR_PTR(-SYNX_NOSUPPORT);
+	}
+
 	client = vzalloc(sizeof(*client));
 	if (IS_ERR_OR_NULL(client))
 		return ERR_PTR(-SYNX_NOMEM);
@@ -2904,7 +2923,7 @@ int synx_register_ops(
 	s32 rc = 0;
 	struct synx_registered_ops *client_ops;
 
-	if (!synx_dev || !params || !params->name ||
+	if (!synx_is_ready() || !params || !params->name ||
 		 !synx_util_is_valid_bind_type(params->type) ||
 		 !params->ops.register_callback ||
 		 !params->ops.deregister_callback ||
@@ -2942,7 +2961,7 @@ int synx_deregister_ops(
 {
 	struct synx_registered_ops *client_ops;
 
-	if (IS_ERR_OR_NULL(params) || params->name ||
+	if (!synx_is_ready() || IS_ERR_OR_NULL(params) || params->name ||
 		!synx_util_is_valid_bind_type(params->type)) {
 		dprintk(SYNX_ERR, "invalid params\n");
 		return -SYNX_INVALID;
@@ -3108,7 +3127,7 @@ static int synx_cdsp_restart_notifier(struct notifier_block *nb,
 	return NOTIFY_DONE;
 }
 
-static int __init synx_init(void)
+static int synx_probe(struct platform_device *pdev)
 {
 	int rc;
 
@@ -3157,8 +3176,10 @@ static int __init synx_init(void)
 	}
 
 	synx_dev->native = vzalloc(sizeof(*synx_dev->native));
-	if (IS_ERR_OR_NULL(synx_dev->native))
+	if (IS_ERR_OR_NULL(synx_dev->native)) {
+		rc = -SYNX_NOMEM;
 		goto fail;
+	}
 
 	mutex_init(&synx_dev->vtbl_lock);
 	mutex_init(&synx_dev->error_lock);
@@ -3178,12 +3199,9 @@ static int __init synx_init(void)
 		qcom_register_ssr_notifier("cdsp", &synx_dev->cdsp_ssr.nb);
 	if (synx_dev->cdsp_ssr.handle == NULL) {
 		dprintk(SYNX_ERR, "SSR registration failed\n");
+		rc = -SYNX_INVALID;
 		goto err;
 	}
-	rc = synx_hwfence_init_ops(&synx_hwfence_ops);
-	if (rc)
-		dprintk(SYNX_DBG, "hwfence is not supported through synx api, err=%d\n", rc);
-
 	synx_shared_ops.share_handle_status = synx_internal_share_handle_status;
 	synx_shared_ops.get_fence = synx_internal_get_dma_fence;
 	synx_shared_ops.notify_recover = NULL;
@@ -3197,6 +3215,7 @@ static int __init synx_init(void)
 	ipclite_register_client(synx_ipc_callback, NULL);
 	synx_local_mem_init();
 
+	smp_store_release(&synx_ready, true);
 	dprintk(SYNX_INFO, "device initialization success\n");
 
 	return 0;
@@ -3216,10 +3235,11 @@ alloc_fail:
 	return rc;
 }
 
-static void __exit synx_exit(void)
+static int synx_remove(struct platform_device *pdev)
 {
 	struct error_node *err_node, *err_node_tmp;
 
+	smp_store_release(&synx_ready, false);
 	flush_workqueue(synx_dev->wq_cb);
 	flush_workqueue(synx_dev->wq_cleanup);
 	device_destroy(synx_dev->class, synx_dev->dev);
@@ -3239,6 +3259,41 @@ static void __exit synx_exit(void)
 	mutex_destroy(&synx_dev->error_lock);
 	vfree(synx_dev->native);
 	kfree(synx_dev);
+	synx_dev = NULL;
+
+	return 0;
+}
+
+/*
+ * synx needs the IPCLite global memory partition, so IPCLite creates the
+ * synx device once it has probed and synx initializes in its probe.
+ */
+static struct platform_driver synx_driver = {
+	.probe = synx_probe,
+	.remove = synx_remove,
+	.driver = {
+		.name = "synx",
+	},
+};
+
+static int __init synx_init(void)
+{
+	int rc;
+
+	/*
+	 * hw-fence sessions do not use the IPCLite global memory, so make
+	 * them work even where the synx device never appears.
+	 */
+	rc = synx_hwfence_init_ops(&synx_hwfence_ops);
+	if (rc)
+		dprintk(SYNX_DBG, "hwfence is not supported through synx api, err=%d\n", rc);
+
+	return platform_driver_register(&synx_driver);
+}
+
+static void __exit synx_exit(void)
+{
+	platform_driver_unregister(&synx_driver);
 }
 
 module_init(synx_init);

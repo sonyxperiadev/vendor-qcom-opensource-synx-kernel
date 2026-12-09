@@ -1827,8 +1827,14 @@ static int ipclite_version_setup(struct device_node *pn)
 /* IPCLite Version setup related functions end */
 
 /* Start of IPCLite Init*/
+static void ipclite_unregister_synx(void *data)
+{
+	platform_device_unregister(data);
+}
+
 static int ipclite_probe(struct platform_device *pdev)
 {
+	struct platform_device *synx_pdev;
 	int ret = 0;
 
 	/* Version Setup */
@@ -1852,7 +1858,17 @@ static int ipclite_probe(struct platform_device *pdev)
 		goto error;
 	}
 
-	return ret;
+	/* synx needs the global partition: create its device only now */
+	synx_pdev = platform_device_register_data(&pdev->dev, "synx",
+						  PLATFORM_DEVID_NONE, NULL, 0);
+	if (IS_ERR(synx_pdev)) {
+		ret = PTR_ERR(synx_pdev);
+		IPCLITE_OS_LOG(IPCLITE_ERR, "Synx device registration failed\n");
+		goto error;
+	}
+
+	return devm_add_action_or_reset(&pdev->dev, ipclite_unregister_synx,
+					synx_pdev);
 
 error:
 	IPCLITE_OS_LOG(IPCLITE_ERR, "IPCLite probe failed\n");
