@@ -6,6 +6,7 @@ load(
     "kernel_modules_install",
 )
 load("//build/bazel_common_rules/dist:dist.bzl", "copy_to_dist_dir")
+load("//build:somc.bzl", "KERNEL", "SOMC_VARIANTS")
 
 def _register_module_to_map(module_map, name, path, config_option, srcs, config_srcs, deps, config_deps):
     processed_config_srcs = {}
@@ -81,13 +82,13 @@ def create_module_registry(hdrs = []):
 
 def define_target_variant_modules(target, variant, registry, modules, config_options = []):
     kernel_build = "{}_{}".format(target, variant)
-    kernel_build_label = "//msm-kernel:{}".format(kernel_build)
+    kernel_build_label = "{}:{}".format(KERNEL, kernel_build)
     modules = [registry.get(module_name) for module_name in modules]
     options = _get_kernel_build_options(modules, config_options)
     build_print = lambda message: print("{}: {}".format(kernel_build, message))
     formatter = lambda s: s.replace("%b", kernel_build).replace("%t", target)
 
-    headers = ["//msm-kernel:all_headers"] + registry.hdrs
+    headers = [KERNEL + ":all_headers"] + registry.hdrs
     all_module_rules = []
 
     for module in modules:
@@ -127,3 +128,9 @@ def define_consolidate_perf_modules(target, registry, modules, config_options = 
     define_target_variant_modules(target, "consolidate", registry, modules, config_options)
     define_target_variant_modules(target, "perf", registry, modules, config_options)
     define_target_variant_modules(target, "gki", registry, modules, config_options)
+
+# The Sony platforms of the target (//build:somc.bzl).
+def define_somc_modules(target, registry, modules, config_options = []):
+    for (t, v) in SOMC_VARIANTS:
+        if t == target:
+            define_target_variant_modules(t, v, registry, modules, config_options)

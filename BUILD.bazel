@@ -7,6 +7,7 @@ package(
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
 
 driver_header_globs = [
+    "dt-bindings/*.h",
     "include/uapi/synx/**/*.h",
     "include/uapi/synx/media/**/*.h",
     "msm/synx/**/*.h",
@@ -33,3 +34,11 @@ define_niobe()
 load(":sun.bzl", "define_sun")
 
 define_sun()
+
+load(":kalama.bzl", "define_kalama")
+
+define_kalama()
+
+load(":waipio.bzl", "define_waipio")
+
+define_waipio()
